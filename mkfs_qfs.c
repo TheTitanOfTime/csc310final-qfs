@@ -1,51 +1,40 @@
 /*
-** mkfs_qfs.c -- Format a disk image as a QFS version 1 file system
+** mkfs_qfs.c -- Format a disk image as a QFS-T (version 2) file system
 **
-** CSC310 Operating Systems -- QFS Version 1 reference solution
+** CSC310 Operating Systems -- QFS-T starter code
 **
 ** Usage:   ./mkfs_qfs <image> [<label>]
 **
-** The image file must already exist; mkfs_qfs never creates, truncates,
-** or resizes it. To make a new 1 MiB image and format it:
+** The image file must already exist; it is never created, truncated, or
+** resized. For example:
 **
 **     dd if=/dev/zero of=test.img bs=1M count=1
-**     ./mkfs_qfs test.img MYDISK
+**     ./mkfs_qfs test.img SAMPLE
 **
-** Formatting does three things (spec, "Operations"):
-**   1. writes a new superblock,
-**   2. sets all 8,160 bytes of the directory to 0, and
-**   3. writes 0 (free) to the FLAG BYTE ONLY of every data block.
+** Formatting (spec, "Operations") writes exactly three things:
+**   1. the superblock,
+**   2. 8,160 zero bytes over the directory, and
+**   3. the FAT: all zeros (every block free), except entry 0, which is
+**      0xFFFE because block 0 is reserved.
+** Data blocks aren't touched at all -- unlike version 1, a QFS-T data
+** block has no flag byte to reset.
 **
-** Step 3 is the reason recover_files can work: the old data and next-block
-** pointers are still in every block after formatting.
+** Changes from the version 1 mkfs_qfs: the FAT size and block count come
+** from qfst_geometry() (provided), the superblock has version 2 and
+** fat_blocks, and step 3 writes the FAT instead of a flag byte in every
+** block. Steps 1-3 are the TODO below.
 */
 
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include "qfs.h"
-
-/*
-** Choose the block size from the size of the whole image file (spec,
-** "Block Size and Block Count"). Returns 0 if the image is too big.
-*/
-static uint16_t choose_block_size(long image_size)
-{
-    if (image_size <= 31457280L)        /* up to 30 MiB  */
-        return 512;
-    if (image_size <= 62914560L)        /* up to 60 MiB  */
-        return 1024;
-    if (image_size <= QFS_MAX_IMAGE)    /* up to 120 MiB */
-        return 2048;
-    return 0;
-}
+#include "qfst.h"
 
 /* A label is at most 14 characters and contains no spaces. */
 static int label_is_valid(const char *label)
 {
-    if (strlen(label) > QFS_MAX_LABEL)
-        return 0;
-    return strchr(label, ' ') == NULL;
+    return strlen(label) <= QFST_MAX_LABEL && strchr(label, ' ') == NULL;
 }
 
 int main(int argc, char *argv[])
@@ -54,102 +43,57 @@ int main(int argc, char *argv[])
         fprintf(stderr, "Usage: %s <image> [<label>]\n", argv[0]);
         return 1;
     }
-
     const char *label = (argc == 3) ? argv[2] : "";
     if (!label_is_valid(label)) {
-        fprintf(stderr, "Error: a label is at most %d characters and "
-                "has no spaces\n", QFS_MAX_LABEL);
+        fprintf(stderr, "Error: a label is at most %d characters and has "
+                "no spaces\n", QFST_MAX_LABEL);
         return 1;
     }
 
-    /*
-    ** "rb+" opens an existing file for reading and writing without
-    ** changing its size. ("wb+" would truncate it to 0 bytes, which would
-    ** destroy the image we are supposed to format.)
-    */
+    /* "rb+": read and write an existing file without truncating it. */
     FILE *fp = fopen(argv[1], "rb+");
     if (fp == NULL) {
         perror(argv[1]);
         return 1;
     }
-
-    /* The image size is the offset of the end of the file. */
     if (fseek(fp, 0, SEEK_END) != 0) {
-        perror("fseek");
+        perror(argv[1]);
         fclose(fp);
         return 1;
     }
-    long image_size = ftell(fp);
+    long size = ftell(fp);
 
-    uint16_t B = choose_block_size(image_size);
-    if (B == 0) {
-        fprintf(stderr, "Error: %s is %ld bytes; a QFS image can be at "
-                "most %ld bytes (120 MiB)\n", argv[1], image_size,
-                QFS_MAX_IMAGE);
+    uint16_t B, F, N;
+    int rc = qfst_geometry(size, &B, &F, &N);
+    if (rc == -EFBIG) {
+        fprintf(stderr, "Error: %s is %ld bytes; a QFS-T image is at most "
+                "%ld bytes (120 MiB)\n", argv[1], size, QFST_MAX_IMAGE);
         fclose(fp);
         return 1;
     }
-
-    /*
-    ** Every whole block after the first 8,192 bytes is a data block; any
-    ** bytes left over at the end are unused. An image must hold at least
-    ** one block.
-    */
-    long num_blocks = (image_size - QFS_DATA_OFFSET) / B;
-    if (image_size < QFS_DATA_OFFSET || num_blocks < 1) {
-        fprintf(stderr, "Error: %s is %ld bytes; a QFS image needs at "
-                "least %d bytes\n", argv[1], image_size,
-                QFS_DATA_OFFSET + B);
+    if (rc < 0) {
+        fprintf(stderr, "Error: %s is %ld bytes, too small for a QFS-T "
+                "image\n", argv[1], size);
         fclose(fp);
         return 1;
     }
 
     /*
-    ** Build the superblock. memset first so that the reserved bytes and
-    ** the unused bytes of the label are all 0, as the spec requires.
+    ** TODO: format the image (spec, "Operations: Format").
+    **   1. Build the superblock: fs_type, total_blocks = N,
+    **      available_blocks = N - 1 (block 0 is reserved),
+    **      bytes_per_block = B, 255 and 255 directory entries,
+    **      version = QFST_VERSION, fat_blocks = F, reserved bytes 0, and
+    **      the label (memset the struct to 0 first).
+    **   2. Write it at offset 0, then 8,160 zero bytes for the directory.
+    **   3. Write the FAT at offset 8192: F * B zero bytes, except that
+    **      entry 0 is QFST_FAT_RESERVED (0xFFFE, bytes fe ff).
+    **   Don't touch any data block. Close the file and check for errors.
     */
-    qfs_superblock sb;
-    memset(&sb, 0, sizeof(sb));
-    sb.fs_type              = QFS_MAGIC;
-    sb.total_blocks         = (uint16_t)num_blocks;
-    sb.available_blocks     = (uint16_t)num_blocks;   /* all free */
-    sb.bytes_per_block      = B;
-    sb.total_direntries     = QFS_NUM_ENTRIES;
-    sb.available_direntries = QFS_NUM_ENTRIES;        /* all free */
-    sb.version              = QFS_VERSION;
-    /* label_is_valid() guaranteed it fits, leaving room for the NUL. */
-    strcpy(sb.label, label);
-
-    if (qfs_write_superblock(fp, &sb) != 0) {
-        fclose(fp);
-        return 1;
-    }
-
-    /* Empty the directory: 255 entries of 32 zero bytes. */
-    qfs_direntry empty;
-    memset(&empty, 0, sizeof(empty));
-    for (int i = 0; i < QFS_NUM_ENTRIES; i++) {
-        if (qfs_write_entry(fp, i, &empty) != 0) {
-            fclose(fp);
-            return 1;
-        }
-    }
-
-    /*
-    ** Mark every data block free by writing 0 to its first byte. Nothing
-    ** else in the block is touched.
-    */
-    for (long b = 0; b < num_blocks; b++) {
-        if (qfs_set_flag(fp, &sb, (uint16_t)b, QFS_BLOCK_FREE) != 0) {
-            fclose(fp);
-            return 1;
-        }
-    }
-
-    /* fclose flushes anything still buffered; check it for errors too. */
-    if (fclose(fp) != 0) {
-        perror("fclose");
-        return 1;
-    }
-    return 0;
+    (void)B;
+    (void)F;
+    (void)N;
+    fprintf(stderr, "mkfs_qfs: formatting is not implemented yet\n");
+    fclose(fp);
+    return 1;
 }
