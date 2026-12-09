@@ -319,11 +319,64 @@ int qfst_write_block(qfst *fs, uint16_t b, const uint8_t *buf, uint32_t len)
 int qfst_chain(qfst *fs, const qfst_direntry *e, uint16_t **blocks,
                uint32_t *n)
 {
-    (void)fs;
-    (void)e;
-    (void)blocks;
-    (void)n;
-    return -ENOSYS;
+    uint32_t B = fs->sb.bytes_per_block;
+    uint32_t count = e->file_size / B + (e->file_size % B != 0);
+    if (count > fs->sb.total_blocks - 1)
+        return -EUCLEAN;
+
+    uint16_t *chain = malloc((count == 0 ? 1 : count) * sizeof(*chain));
+    if (chain == NULL)
+        return -ENOMEM;
+
+    if (count == 0) {
+        if (e->starting_block != QFST_NO_BLOCK) {
+            free(chain);
+            return -EUCLEAN;
+        }
+        *blocks = chain;
+        *n = 0;
+        return 0;
+    }
+
+    uint8_t *seen = calloc(fs->sb.total_blocks, sizeof(*seen));
+    if (seen == NULL) {
+        free(chain);
+        return -ENOMEM;
+    }
+
+    uint16_t block = e->starting_block;
+    for (uint32_t i = 0; i < count; i++) {
+        if (block == 0 || block >= fs->sb.total_blocks || seen[block] ||
+            fs->fat[block] == QFST_FAT_FREE) {
+            free(seen);
+            free(chain);
+            return -EUCLEAN;
+        }
+        seen[block] = 1;
+        chain[i] = block;
+
+        uint16_t next = fs->fat[block];
+        if (i + 1 == count) {
+            if (next != QFST_FAT_END) {
+                free(seen);
+                free(chain);
+                return -EUCLEAN;
+            }
+        } else {
+            if (next == QFST_FAT_END || next == QFST_FAT_RESERVED ||
+                next == QFST_FAT_FREE || next >= fs->sb.total_blocks) {
+                free(seen);
+                free(chain);
+                return -EUCLEAN;
+            }
+            block = next;
+        }
+    }
+
+    free(seen);
+    *blocks = chain;
+    *n = count;
+    return 0;
 }
 
 /*
@@ -380,9 +433,29 @@ int qfst_add(qfst *fs, const char *name, const uint8_t *data,
 */
 int qfst_delete(qfst *fs, const char *name)
 {
-    (void)fs;
-    (void)name;
-    return -ENOSYS;
+    qfst_direntry entry;
+    int index = qfst_find(fs, name, &entry);
+    if (index < 0)
+        return index;
+
+    uint16_t *blocks;
+    uint32_t count;
+    int rc = qfst_chain(fs, &entry, &blocks, &count);
+    if (rc < 0)
+        return rc;
+
+    entry.filename[0] = (char)QFST_ENTRY_DELETED;
+    rc = qfst_write_entry(fs, index, &entry);
+    if (rc == 0) {
+        for (uint32_t i = 0; i < count; i++)
+            fs->fat[blocks[i]] = QFST_FAT_FREE;
+        fs->sb.available_blocks += count;
+        fs->sb.available_direntries++;
+        fs->dirty = 1;
+    }
+
+    free(blocks);
+    return rc;
 }
 
 /*
@@ -402,7 +475,67 @@ int qfst_delete(qfst *fs, const char *name)
 */
 int qfst_undelete(qfst *fs, const char *name)
 {
-    (void)fs;
-    (void)name;
-    return -ENOSYS;
+    if (!qfst_name_valid(name))
+        return -EINVAL;
+
+    qfst_direntry entry;
+    int found = qfst_find(fs, name, &entry);
+    if (found >= 0)
+        return -EEXIST;
+    if (found != -ENOENT)
+        return found;
+
+    size_t name_len = strlen(name);
+    int matched = 0;
+    for (int i = 0; i < QFST_NUM_ENTRIES; i++) {
+        int rc = qfst_read_entry(fs, i, &entry);
+        if (rc < 0)
+            return rc;
+        if ((unsigned char)entry.filename[0] != QFST_ENTRY_DELETED)
+            continue;
+
+        size_t stored_len = strnlen(entry.filename + 1,
+                                    sizeof(entry.filename) - 1) + 1;
+        if (stored_len != name_len ||
+            memcmp(entry.filename + 1, name + 1, name_len - 1) != 0)
+            continue;
+        matched = 1;
+
+        uint32_t count = entry.file_size / fs->sb.bytes_per_block +
+            (entry.file_size % fs->sb.bytes_per_block != 0);
+        uint32_t start = entry.starting_block;
+        if (count != 0 &&
+            (start == 0 || start >= fs->sb.total_blocks ||
+             count > fs->sb.total_blocks - start))
+            continue;
+
+        int available = 1;
+        for (uint32_t j = 0; j < count; j++) {
+            if (fs->fat[start + j] != QFST_FAT_FREE) {
+                available = 0;
+                break;
+            }
+        }
+        if (!available)
+            continue;
+
+        for (uint32_t j = 0; j < count; j++)
+            fs->fat[start + j] =
+                (j + 1 == count) ? QFST_FAT_END : (uint16_t)(start + j + 1);
+        fs->sb.available_blocks -= count;
+        fs->dirty = 1;
+        rc = qfst_sync(fs);
+        if (rc < 0)
+            return rc;
+
+        entry.filename[0] = name[0];
+        rc = qfst_write_entry(fs, i, &entry);
+        if (rc < 0)
+            return rc;
+        fs->sb.available_direntries--;
+        fs->dirty = 1;
+        return i;
+    }
+
+    return matched ? -EBUSY : -ENOENT;
 }
