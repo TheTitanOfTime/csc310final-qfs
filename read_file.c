@@ -1,19 +1,27 @@
 /*
 ** read_file.c -- Copy a file out of a QFS-T image
 **
-** Group members: Zachary Nedell          Date: 12/10/26
+** Group members: Aurelien Buisine, Kate Francis, Zachary Nedell
+** Written by:    Zachary Nedell            Date: 12/10/26
 **
 ** Usage:   ./read_file <image> <stored_name> <local_name>
 **
-** Each data block holds B bytes of data, and the next block's number is
-** the FAT entry of the current block. The whole chain is checked against
-** the FAT BEFORE the local file is created, so a damaged file produces an
-** error message and no output file, rather than a partial copy.
+** The only change from version 1 is how the chain is followed: the next
+** block comes from the FAT, not from the end of the block, and each block
+** holds B bytes of data instead of B - 3. qfst_read_data() does both; the
+** file is copied in pieces of 64 KiB so that a large file never has to
+** fit in memory all at once.
+**
+** The whole chain is checked against the FAT BEFORE the local file is
+** created, so a damaged file produces an error message and no output
+** file, rather than a partial copy.
 */
 
 #include <stdio.h>
 #include <stdlib.h>
 #include "qfst.h"
+
+#define CHUNK 65536
 
 int main(int argc, char *argv[])
 {
@@ -23,86 +31,70 @@ int main(int argc, char *argv[])
         return 1;
     }
 
-    FILE *img = fopen(argv[1], "rb");       /* read-only */
-    if (img == NULL) {
-        perror(argv[1]);
+    qfst fs;
+    int rc = qfst_open(&fs, argv[1], 0);       /* read-only */
+    if (rc < 0) {
+        fprintf(stderr, "Error: %s: %s\n", argv[1], qfst_strerror(rc));
         return 1;
     }
 
-    qfst_superblock sb;
-    if (qfst_read_superblock(img, &sb) != 0) {
-        fclose(img);
-        return 1;
-    }
-
+    /* Look the file up before creating the local copy. */
     qfst_direntry e;
-    if (qfst_find_file(img, argv[2], &e) < 0) {
-        fprintf(stderr, "Error: %s: no such file in %s\n", argv[2],
-                argv[1]);
-        fclose(img);
+    rc = qfst_find(&fs, argv[2], &e);
+    if (rc < 0) {
+        fprintf(stderr, "Error: %s: %s\n", argv[2], qfst_strerror(rc));
+        qfst_close(&fs);
         return 1;
     }
 
-    uint16_t *fat = qfst_read_fat(img, &sb);
-    if (fat == NULL) {
-        fclose(img);
-        return 1;
-    }
-
-    /* Damaged chain: free block, invalid number, wrong length or end. */
-    if (qfst_check_chain(&sb, fat, e.starting_block, e.file_size) != 0) {
+    /*
+    ** Damaged chain (free block, invalid block number, wrong length or
+    ** end): qfst_chain finds it without reading any data, so we can
+    ** refuse before the local file exists.
+    */
+    uint16_t *chain;
+    uint32_t nblocks;
+    rc = qfst_chain(&fs, &e, &chain, &nblocks);
+    if (rc < 0) {
         fprintf(stderr, "Error: %s has a damaged block chain\n", argv[2]);
-        free(fat);
-        fclose(img);
+        qfst_close(&fs);
         return 1;
     }
-
-    uint16_t B = sb.bytes_per_block;
-    uint8_t *buf = malloc(B);
-    if (buf == NULL) {
-        perror("malloc");
-        free(fat);
-        fclose(img);
-        return 1;
-    }
+    free(chain);
 
     FILE *out = fopen(argv[3], "wb");
-    if (out == NULL) {
+    uint8_t *buf = malloc(CHUNK);
+    if (out == NULL || buf == NULL) {
         perror(argv[3]);
+        if (out)
+            fclose(out);
         free(buf);
-        free(fat);
-        fclose(img);
+        qfst_close(&fs);
         return 1;
     }
 
     int status = 0;
-    uint32_t remaining = e.file_size;
-    uint16_t block = e.starting_block;      /* 0xFFFF only if empty */
-
-    while (remaining > 0) {
-        /* The chain was verified, so `block` is a real, in-use block. */
-        uint32_t n = (remaining < B) ? remaining : B;
-        if (fseek(img, qfst_block_offset(&sb, block), SEEK_SET) != 0 ||
-            fread(buf, 1, n, img) != n) {
-            fprintf(stderr, "Error: can't read block %u\n", block);
+    for (uint32_t off = 0; off < e.file_size; ) {
+        long got = qfst_read_data(&fs, &e, off, CHUNK, buf);
+        if (got <= 0) {
+            fprintf(stderr, "Error: %s: %s\n", argv[2],
+                    got < 0 ? qfst_strerror((int)got) : "short read");
             status = 1;
             break;
         }
-        if (fwrite(buf, 1, n, out) != n) {
+        if (fwrite(buf, 1, (size_t)got, out) != (size_t)got) {
             perror(argv[3]);
             status = 1;
             break;
         }
-        remaining -= n;
-        block = fat[block];
+        off += (uint32_t)got;
     }
 
     free(buf);
-    free(fat);
     if (fclose(out) != 0) {
         perror(argv[3]);
         status = 1;
     }
-    fclose(img);
+    qfst_close(&fs);
     return status;
 }

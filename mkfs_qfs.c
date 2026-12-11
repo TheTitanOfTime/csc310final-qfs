@@ -1,8 +1,8 @@
-
-/* 
+/*
 ** mkfs_qfs.c -- Format a disk image as a QFS-T (version 2) file system
 **
-** Group members: Zachary Nedell          Date: 12/10/26
+** Group members: Aurelien Buisine, Kate Francis, Zachary Nedell
+** Written by:    Zachary Nedell            Date: 12/10/26
 **
 ** Usage:   ./mkfs_qfs <image> [<label>]
 **
@@ -15,22 +15,11 @@
 ** QFS-T blocks have none).
 */
 
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include "qfst.h"
-
-/* Block size from the size of the whole image; 0 if the image is too big. */
-static uint16_t choose_block_size(long image_size)
-{
-    if (image_size <= 31457280L)        /* up to 30 MiB  */
-        return 512;
-    if (image_size <= 62914560L)        /* up to 60 MiB  */
-        return 1024;
-    if (image_size <= QFST_MAX_IMAGE)    /* up to 120 MiB */
-        return 2048;
-    return 0;
-}
 
 /* A label is at most 14 characters and has no spaces. */
 static int label_is_valid(const char *label)
@@ -68,34 +57,28 @@ int main(int argc, char *argv[])
     }
     long image_size = ftell(fp);
 
-    uint16_t B = choose_block_size(image_size);
-    if (B == 0) {
-        fprintf(stderr, "Error: %s is %ld bytes; a QFS-T image can be at "
-                "most %ld bytes (120 MiB)\n", argv[1], image_size,
-                QFST_MAX_IMAGE);
-        fclose(fp);
-        return 1;
-    }
-
     /*
-    ** Sizes (spec, Section 4):
+    ** Sizes (spec, Section 4), computed by qfst_geometry():
+    **   B = block size, chosen from the image size as in version 1
     **   A = whole blocks after the first 8,192 bytes
     **   F = FAT blocks: the smallest F with F*B >= 2*(A - F), because the
     **       FAT needs one 2-byte entry for each of the N = A - F blocks
     **       that remain once the FAT itself has taken F of the A blocks.
     **       That is F = ceil(2A / (B + 2)).
     **   N = A - F blocks, counting reserved block 0.
+    ** Using the library's function means mkfs_qfs and every other
+    ** program agree exactly on where the data region starts.
     */
-    if (image_size < QFST_FAT_OFFSET) {
-        fprintf(stderr, "Error: %s is %ld bytes; too small for a QFS-T "
-                "image\n", argv[1], image_size);
+    uint16_t B, F, N;
+    int rc = qfst_geometry(image_size, &B, &F, &N);
+    if (rc == -EFBIG) {
+        fprintf(stderr, "Error: %s is %ld bytes; a QFS-T image can be at "
+                "most %ld bytes (120 MiB)\n", argv[1], image_size,
+                QFST_MAX_IMAGE);
         fclose(fp);
         return 1;
     }
-    long A = (image_size - QFST_FAT_OFFSET) / B;
-    long F = (2 * A + B + 1) / (B + 2);
-    long N = A - F;
-    if (N < 2) {                        /* block 0 and one more block */
+    if (rc < 0) {                       /* can't hold block 0 + one more */
         fprintf(stderr, "Error: %s is %ld bytes; too small to hold block "
                 "0 and one more block\n", argv[1], image_size);
         fclose(fp);
@@ -106,28 +89,33 @@ int main(int argc, char *argv[])
     qfst_superblock sb;
     memset(&sb, 0, sizeof(sb));
     sb.fs_type              = QFST_MAGIC;
-    sb.total_blocks         = (uint16_t)N;
-    sb.available_blocks     = (uint16_t)(N - 1);      /* all but block 0 */
+    sb.total_blocks         = N;
+    sb.available_blocks     = N - 1;    /* all but reserved block 0 */
     sb.bytes_per_block      = B;
     sb.total_direntries     = QFST_NUM_ENTRIES;
     sb.available_direntries = QFST_NUM_ENTRIES;
     sb.version              = QFST_VERSION;
-    sb.fat_blocks           = (uint16_t)F;
+    sb.fat_blocks           = F;
     strcpy(sb.label, label);            /* length checked above */
 
-    if (qfst_write_superblock(fp, &sb) != 0) {
+    if (fseek(fp, 0, SEEK_SET) != 0 ||
+        fwrite(&sb, sizeof(sb), 1, fp) != 1) {
+        fprintf(stderr, "Error: can't write the superblock\n");
         fclose(fp);
         return 1;
     }
 
-    /* Empty the directory: 255 entries of 32 zero bytes. */
-    qfst_direntry empty;
-    memset(&empty, 0, sizeof(empty));
-    for (int i = 0; i < QFST_NUM_ENTRIES; i++) {
-        if (qfst_write_entry(fp, i, &empty) != 0) {
-            fclose(fp);
-            return 1;
-        }
+    /*
+    ** Empty the directory: 255 entries of 32 zero bytes, which start
+    ** right after the superblock, so one write covers all of them.
+    */
+    qfst_direntry empty[QFST_NUM_ENTRIES];
+    memset(empty, 0, sizeof(empty));
+    if (fseek(fp, QFST_DIR_OFFSET, SEEK_SET) != 0 ||
+        fwrite(empty, sizeof(empty), 1, fp) != 1) {
+        fprintf(stderr, "Error: can't write the directory\n");
+        fclose(fp);
+        return 1;
     }
 
     /* Zero the whole FAT (F*B bytes), then mark block 0 reserved. */

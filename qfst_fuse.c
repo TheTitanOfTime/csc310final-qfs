@@ -1,3 +1,18 @@
+/*
+** qfst_fuse.c -- Mount a QFS-T image in Linux with FUSE (extra credit)
+**
+** CSC310 Operating Systems -- QFS-T final project
+** Group members: Aurelien Buisine, Kate Francis, Zachary Nedell
+** Written by:    Kate Francis              Date: 12/10/26
+**
+** Usage:   ./qfst_fuse [-r] <image> <mountpoint>
+**
+** Tier 1 (-r): mounts the image read-only (getattr, readdir, open, read,
+** statfs). Tier 2 (no -r): also creates, writes whole files, and deletes
+** them (create, write, release, unlink, truncate), using the same library
+** functions as write_file and delete_file. Runs single-threaded (-s).
+*/
+
 #define FUSE_USE_VERSION 31
 
 #include <errno.h>

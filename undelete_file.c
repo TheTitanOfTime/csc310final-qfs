@@ -1,7 +1,10 @@
 /*
 ** undelete_file.c -- Bring back a deleted file in a QFS-T image
 **
-** CSC310 Operating Systems -- QFS-T starter code
+** CSC310 Operating Systems -- QFS-T final project
+** Group members: Aurelien Buisine, Kate Francis, Zachary Nedell
+** Written by:    Kate Francis              Date: 12/10/26
+**                 (qfst_undelete in qfst.c; this wrapper is from the starter)
 **
 ** PROVIDED, COMPLETE. This program only handles the command line;
 ** the work is in qfst.c (see the TODO it calls).
