@@ -398,7 +398,7 @@ long qfst_read_data(qfst *fs, const qfst_direntry *e, uint32_t offset,
 }
 
 /*
-** TODO: qfst_add (spec "Operations: Add a file"; used by write_file).
+** qfst_add (spec "Operations: Add a file"; used by write_file).
 ** 1. Check everything first, changing nothing: the name is valid
 **    (-EINVAL), not already in use (-EEXIST); there is a never-used
 **    entry, or else a deleted one (-ENOSPC); and there are n free
@@ -414,12 +414,118 @@ long qfst_read_data(qfst *fs, const qfst_direntry *e, uint32_t offset,
 int qfst_add(qfst *fs, const char *name, const uint8_t *data,
              uint32_t size, uint8_t permissions)
 {
-    (void)fs;
-    (void)name;
-    (void)data;
-    (void)size;
-    (void)permissions;
-    return -ENOSYS;
+    qfst_direntry e;
+    int rc;
+
+    /* ---- Step 1: every check, before anything is written ---- */
+
+    if (!qfst_name_valid(name))
+        return -EINVAL;
+
+    /* qfst_find matches only in-use entries, so a deleted file's old
+    ** name doesn't stop a new file from taking that name. */
+    rc = qfst_find(fs, name, &e);
+    if (rc >= 0)
+        return -EEXIST;
+    if (rc != -ENOENT)
+        return rc;                      /* a read error, not "not found" */
+
+    /*
+    ** Choose the entry: the first never-used one, and only if there is
+    ** none, the first deleted one. Preferring never-used entries keeps
+    ** deleted ones -- and the chance to undelete them -- as long as
+    ** possible, so a deleted entry early in the table must not win over a
+    ** never-used one later. The loop can stop at the first never-used
+    ** entry, since nothing after it can beat it.
+    */
+    int unused = -1, deleted = -1;
+    for (int i = 0; i < QFST_NUM_ENTRIES && unused < 0; i++) {
+        if ((rc = qfst_read_entry(fs, i, &e)) < 0)
+            return rc;
+        unsigned char first = (unsigned char)e.filename[0];
+        if (first == QFST_ENTRY_UNUSED)
+            unused = i;
+        else if (first == QFST_ENTRY_DELETED && deleted < 0)
+            deleted = i;
+    }
+    int index = (unused >= 0) ? unused : deleted;
+    if (index < 0)
+        return -ENOSPC;                 /* the directory is full */
+
+    /*
+    ** Choose the blocks: the n lowest-numbered free ones. The FAT is the
+    ** only record of which blocks are free (a QFS-T data block has no
+    ** flag byte), and the search starts at 1 because block 0 is reserved.
+    ** blocks always gets at least one element so it can always be freed.
+    */
+    uint32_t n = qfst_blocks_needed(fs, size);
+    uint16_t *blocks = malloc((n > 0 ? n : 1) * sizeof(*blocks));
+    if (blocks == NULL)
+        return -ENOMEM;
+    uint32_t found = 0;
+    for (uint32_t b = 1; b < fs->sb.total_blocks && found < n; b++)
+        if (fs->fat[b] == QFST_FAT_FREE)
+            blocks[found++] = (uint16_t)b;
+    if (found < n) {
+        free(blocks);
+        return -ENOSPC;                 /* not enough free blocks */
+    }
+
+    /* ---- Step 2a: the data ---- */
+
+    /*
+    ** Block i holds bytes i*B .. i*B + B-1 of the file. Every block but
+    ** the last is full; the last gets only the bytes that remain, so the
+    ** rest of that block keeps whatever it held before (spec: "only the
+    ** file's bytes are written"). If a write fails here, only blocks the
+    ** FAT still calls free have changed, so the file system is unchanged.
+    */
+    uint32_t B = fs->sb.bytes_per_block;
+    for (uint32_t i = 0; i < n; i++) {
+        uint32_t offset = i * B;
+        uint32_t len = (size - offset < B) ? size - offset : B;
+        if ((rc = qfst_write_block(fs, blocks[i], data + offset, len)) < 0)
+            goto out;
+    }
+
+    /* ---- Step 2b: the chain, written to the image now ---- */
+
+    /*
+    ** Each block's FAT entry names the next block, and the last one ends
+    ** the chain. Syncing before the directory entry exists means a crash
+    ** between the two leaves lost blocks (wasted space that check_qfs
+    ** reports) rather than an entry pointing at blocks the FAT calls free.
+    */
+    for (uint32_t i = 0; i < n; i++)
+        fs->fat[blocks[i]] = (i + 1 < n) ? blocks[i + 1] : QFST_FAT_END;
+    fs->sb.available_blocks -= n;
+    fs->dirty = 1;
+    if ((rc = qfst_sync(fs)) < 0)
+        goto out;
+
+    /* ---- Step 2c: the directory entry, then its count ---- */
+
+    /*
+    ** memset first: a reused deleted entry may hold a longer old name,
+    ** and none of its bytes may survive after the new name's NUL. It also
+    ** sets owner_id and group_id to 0. The name fits with room for its
+    ** NUL, because qfst_name_valid allows at most 22 characters.
+    */
+    memset(&e, 0, sizeof(e));
+    memcpy(e.filename, name, strlen(name));
+    e.permissions    = permissions;
+    e.starting_block = (n > 0) ? blocks[0] : QFST_NO_BLOCK;
+    e.file_size      = size;
+    if ((rc = qfst_write_entry(fs, index, &e)) < 0)
+        goto out;
+
+    fs->sb.available_direntries -= 1;
+    fs->dirty = 1;                      /* qfst_close writes it back */
+    rc = index;
+
+out:
+    free(blocks);
+    return rc;
 }
 
 /*
