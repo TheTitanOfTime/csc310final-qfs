@@ -1,7 +1,15 @@
 /*
 ** qfst.c -- The QFS-T core library
 **
-** CSC310 Operating Systems -- QFS-T (QFS version 2) starter code
+** CSC310 Operating Systems -- QFS-T final project
+** Group members: Aurelien Buisine, Kate Francis, Zachary Nedell
+** Date: 12/10/26
+**
+** Part 1 is the course starter code. Part 2 was written by:
+**   qfst_chain, qfst_delete, qfst_undelete   Kate Francis
+**   qfst_add                                 Aurelien Buisine
+**   qfst_read_data                           Aurelien Buisine (with
+**                                            read_file, Zach's program)
 **
 ** See qfst.h for what each function does. The comments here explain how.
 **

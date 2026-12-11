@@ -1,7 +1,8 @@
 /*
 ** list_information.c -- Print a QFS-T image's superblock and directory
 **
-** Group members: Zachary Nedell          Date: 12/10/26
+** Group members: Aurelien Buisine, Kate Francis, Zachary Nedell
+** Written by:    Zachary Nedell            Date: 12/10/26
 **
 ** Usage:   ./list_information <image>
 **

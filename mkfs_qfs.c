@@ -1,7 +1,8 @@
 /*
 ** mkfs_qfs.c -- Format a disk image as a QFS-T (version 2) file system
 **
-** Group members: Zachary Nedell          Date: 12/10/26
+** Group members: Aurelien Buisine, Kate Francis, Zachary Nedell
+** Written by:    Zachary Nedell            Date: 12/10/26
 **
 ** Usage:   ./mkfs_qfs <image> [<label>]
 **

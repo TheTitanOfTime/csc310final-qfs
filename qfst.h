@@ -1,7 +1,9 @@
 /*
 ** qfst.h -- The QFS-T core library: constants, structures, and functions
 **
-** CSC310 Operating Systems -- QFS-T (QFS version 2) starter code
+** CSC310 Operating Systems -- QFS-T final project
+** Group members: Aurelien Buisine, Kate Francis, Zachary Nedell
+** Provided by the course starter code, unchanged.  Date: 12/10/26
 **
 ** Every program in this project is built from its own .c file plus
 ** qfst.c, the shared library declared here. The library does all the

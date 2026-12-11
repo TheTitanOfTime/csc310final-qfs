@@ -1,7 +1,8 @@
 /*
 ** read_file.c -- Copy a file out of a QFS-T image
 **
-** Group members: Zachary Nedell          Date: 12/10/26
+** Group members: Aurelien Buisine, Kate Francis, Zachary Nedell
+** Written by:    Zachary Nedell            Date: 12/10/26
 **
 ** Usage:   ./read_file <image> <stored_name> <local_name>
 **
