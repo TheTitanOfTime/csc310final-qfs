@@ -178,6 +178,40 @@ library does the real work:
 
 Aurelien:
 -------------------------------------------------------------------------------
+I wrote write_file and check_qfs. 
+
+write_file: qfst_add() in qfst.c checks everything before writing (valid name,
+name not in use, a free entry, enough free blocks), so a failed write leaves the
+image unchanged. It uses the first never-used directory entry and only falls
+back to the first deleted one, takes the lowest-numbered free blocks starting
+at block 1, writes only the file's bytes into the last block, and writes in the
+order data -> FAT -> directory entry so a crash can only leave lost blocks.
+
+check_qfs: checks every rule in spec Section 12 and reports each problem under
+its tag (SUPERBLOCK, FAT, DIRECTORY, CHAIN, CROSSLINK, LOST, COUNT). It never
+trusts the image: every block number is checked before use, and a chain walk
+stops at its first problem, so damaged images can't crash it. Exit status is
+0 (clean), 1 (problems), or 2 (not a QFS-T image).
+
+I also merged everyone's work: main had stopped compiling after the "shucks"
+merge, so I kept the starter library, ported Zach's mkfs_qfs, list_information
+and read_file to it, wrote qfst_read_data (part of read_file, Zachary Nedell's
+item) while merging, and fixed a GCC warning in qfst_chain.
+
+AI Usage Statement:
+
+Part 1: Aurelien Buisine, CSC310 Final, QFS-T final project, 12/10/26
+
+Part 2: Clean build and valgrind result
+
+Part 3: AI Usage Statement
+
+AI involvement level: "Extensive (agentic, largely AI generated then reviewed)" AI was used to draft qfst_add, the check_qfs checks, qfst_read_data and the port of zach's programs. 
+
+What I verified myself: tests, writing a file, reading a file, and checking the integrity of the image with check_qfs. Also verified the logic itself, of the functions I wrote and merged.
+
+What I'm least confident about: check_qfs's chain rule: When a file's chain runs past the blocks its size needs, the checker reports CHAIN but doesn't follow it further. So a chain that runs into another file's blocks gets no CROSSLINK
+unless the overlap is within the file's own length. 
 
 -------------------------------------------------------------------------------
 Kate:
