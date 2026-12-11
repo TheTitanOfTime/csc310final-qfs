@@ -321,7 +321,7 @@ int qfst_chain(qfst *fs, const qfst_direntry *e, uint16_t **blocks,
 {
     uint32_t B = fs->sb.bytes_per_block;
     uint32_t count = e->file_size / B + (e->file_size % B != 0);
-    if (count > fs->sb.total_blocks - 1)
+    if (count > (uint32_t)fs->sb.total_blocks - 1)
         return -EUCLEAN;
 
     uint16_t *chain = malloc((count == 0 ? 1 : count) * sizeof(*chain));
@@ -380,7 +380,7 @@ int qfst_chain(qfst *fs, const qfst_direntry *e, uint16_t **blocks,
 }
 
 /*
-** TODO: qfst_read_data (used by read_file, and by a FUSE read).
+** qfst_read_data (used by read_file, and by a FUSE read).
 ** Copy up to `size` bytes of the file, starting `offset` bytes in, into
 ** buf; return how many were copied (0 at or past the end of the file).
 ** Byte pos of the file is byte pos % B of block chain[pos / B]. Never
@@ -389,12 +389,50 @@ int qfst_chain(qfst *fs, const qfst_direntry *e, uint16_t **blocks,
 long qfst_read_data(qfst *fs, const qfst_direntry *e, uint32_t offset,
                     uint32_t size, uint8_t *buf)
 {
-    (void)fs;
-    (void)e;
-    (void)offset;
-    (void)size;
-    (void)buf;
-    return -ENOSYS;
+    /* Nothing to read at or past the end; never read beyond file_size. */
+    if (offset >= e->file_size)
+        return 0;
+    if (size > e->file_size - offset)
+        size = e->file_size - offset;
+
+    /*
+    ** qfst_chain lists the file's blocks in order and checks every step
+    ** (bad block number, free block, loop, wrong length), so a damaged
+    ** chain is reported as -EUCLEAN instead of being read. With the list,
+    ** byte pos of the file is simply byte pos % B of block chain[pos / B].
+    */
+    uint16_t *chain;
+    uint32_t n;
+    int rc = qfst_chain(fs, e, &chain, &n);
+    if (rc < 0)
+        return rc;
+
+    /*
+    ** Copy block by block. The first piece may start in the middle of a
+    ** block (offset % B != 0) and the last may end in the middle of one,
+    ** so each piece is at most the rest of its block. qfst_read_block
+    ** always reads from the start of a block, so seek directly to the
+    ** byte inside the block instead.
+    */
+    uint32_t B = fs->sb.bytes_per_block;
+    uint32_t done = 0;
+    while (done < size) {
+        uint32_t pos = offset + done;            /* byte of the file */
+        uint32_t in_block = pos % B;              /* byte in its block */
+        uint32_t len = B - in_block;
+        if (len > size - done)
+            len = size - done;
+        long where = qfst_block_offset(fs, chain[pos / B]) + in_block;
+        if (fseek(fs->fp, where, SEEK_SET) != 0 ||
+            fread(buf + done, 1, len, fs->fp) != len) {
+            free(chain);
+            return -EIO;
+        }
+        done += len;
+    }
+
+    free(chain);
+    return (long)done;
 }
 
 /*

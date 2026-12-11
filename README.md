@@ -170,3 +170,52 @@ library does the real work:
   when the file is closed, replace the file with `qfst_delete` then
   `qfst_add`. Call `qfst_sync` after each change, since FUSE keeps the
   image open until you unmount.
+
+
+
+
+
+
+Aurelien:
+-------------------------------------------------------------------------------
+
+-------------------------------------------------------------------------------
+Kate:
+-------------------------------------------------------------------------------
+
+-------------------------------------------------------------------------------
+Zach:
+-------------------------------------------------------------------------------
+I made it so mkfs refuses images over 120MB or too small to hold block 0 and one more. I worked on list information and made it so it prints the Version and FAT blocks lines and the Deleted table, with the first character shown as ?. The Deleted table and its blank line appear only if a deleted entry exists. Finally, for read_file I made it so it checks the whole chain before creating the local file, so a damaged file gives an error and no partial output.
+
+For qfst I made it so:
+Data blocks now start at D + b×B, with D = 8192 + F×B.
+The flag and next-block helpers are gone.
+qfs_read_superblock refuses any image whose version isn't exactly 2.
+qfs_find_file skips deleted entries (first byte 0xE5).
+qfs_read_fat loads the whole FAT.
+qfs_check_chain validates a file's chain before anything reads it. It rejects a free block, an invalid block number, a chain of the wrong length, and an empty file whose start isn't 0xFFFF.
+
+CSC310 — OPERATING SYSTEMS
+AI Usage Statement
+Complete and submit this form with every assignment, alongside your code.
+This statement is graded as its own component of the assignment, independent of whether your code works (see the rubric on page 2). Full policy details are in the course's AI Usage and Accountability Policy document.
+Part 1 — Submission Information
+Student Name	Zachary Nedell
+
+Assignment	QFS final
+
+Part 2 — Build & Verification Acknowledgements
+Folder Naming	☒  I confirm my submitted files are in a folder named with my QU shortname.
+Makefile	☒  I confirm a Makefile was created for this submission and that I tested it (a clean make build succeeds).
+Valgrind Result	Valgrind was run and showed no memory leaks or errors.
+
+
+Part 3 — AI Usage Statement
+AI Involvement Level	Extensive (agentic, largely AI-generated and then reviewed)
+
+What I Verified Myself	I verified all code ran and no output was false. List_information, mkfs_qfs, qfst, and the read_file were all checked thoroughly for any mistakes. 
+
+
+What I'm Least Confident About	I’m least confident about the static inline int qfst_read_superblock(FILE *fp, qfst_superblock *sb) as the output was somewhat confusing. It works, and I got a bit more of a rundown on it. 
+-------------------------------------------------------------------------------

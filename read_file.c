@@ -1,10 +1,7 @@
 /*
 ** read_file.c -- Copy a file out of a QFS-T image
 **
-** CSC310 Operating Systems -- QFS-T starter code
-**
-** PROVIDED, COMPLETE. This program only handles the command line;
-** the work is in qfst.c (see the TODO it calls).
+** Group members: Zachary Nedell          Date: 12/10/26
 **
 ** Usage:   ./read_file <image> <stored_name> <local_name>
 **
@@ -13,6 +10,10 @@
 ** holds B bytes of data instead of B - 3. qfst_read_data() does both; the
 ** file is copied in pieces of 64 KiB so that a large file never has to
 ** fit in memory all at once.
+**
+** The whole chain is checked against the FAT BEFORE the local file is
+** created, so a damaged file produces an error message and no output
+** file, rather than a partial copy.
 */
 
 #include <stdio.h>
@@ -44,6 +45,21 @@ int main(int argc, char *argv[])
         qfst_close(&fs);
         return 1;
     }
+
+    /*
+    ** Damaged chain (free block, invalid block number, wrong length or
+    ** end): qfst_chain finds it without reading any data, so we can
+    ** refuse before the local file exists.
+    */
+    uint16_t *chain;
+    uint32_t nblocks;
+    rc = qfst_chain(&fs, &e, &chain, &nblocks);
+    if (rc < 0) {
+        fprintf(stderr, "Error: %s has a damaged block chain\n", argv[2]);
+        qfst_close(&fs);
+        return 1;
+    }
+    free(chain);
 
     FILE *out = fopen(argv[3], "wb");
     uint8_t *buf = malloc(CHUNK);
