@@ -210,51 +210,95 @@ static inline uint16_t *qfst_read_fat(FILE *fp, const qfst_superblock *sb)
 ** blocks the size needs, and it ends with 0xFFFF there. An empty file
 ** must have start 0xFFFF. Prints a message and returns -1 on damage.
 */
-static inline int qfst_check_chain(const qfst_superblock *sb,
-                                  const uint16_t *fat, uint16_t start,
-                                  uint32_t size)
+int qfst_chain(qfst *fs, const qfst_direntry *e, uint16_t **blocks,
+               uint32_t *n)
 {
-    uint32_t n = qfst_blocks_needed(sb, size);
+    (void)fs;
+    (void)e;
+    (void)blocks;
+    (void)n;
+    return -ENOSYS;
+}
 
-    if (n == 0) {
-        if (start != QFST_END_OF_CHAIN) {
-            fprintf(stderr, "Error: empty file has starting block %u, "
-                    "not 0xFFFF\n", start);
-            return -1;
-        }
-        return 0;
-    }
+/*
+** TODO: qfst_read_data (used by read_file, and by a FUSE read).
+** Copy up to `size` bytes of the file, starting `offset` bytes in, into
+** buf; return how many were copied (0 at or past the end of the file).
+** Byte pos of the file is byte pos % B of block chain[pos / B]. Never
+** copy past file_size.
+*/
+long qfst_read_data(qfst *fs, const qfst_direntry *e, uint32_t offset,
+                    uint32_t size, uint8_t *buf)
+{
+    (void)fs;
+    (void)e;
+    (void)offset;
+    (void)size;
+    (void)buf;
+    return -ENOSYS;
+}
 
-    uint32_t b = start;
-    for (uint32_t i = 0; i < n; i++) {
-        if (i >= sb->total_blocks) {
-            fprintf(stderr, "Error: the block chain loops\n");
-            return -1;
-        }
-        if (b == 0 || b >= sb->total_blocks) {
-            fprintf(stderr, "Error: the chain reaches invalid block "
-                    "%u\n", b);
-            return -1;
-        }
-        if (fat[b] == QFST_FAT_FREE) {
-            fprintf(stderr, "Error: the chain reaches free block %u\n", b);
-            return -1;
-        }
-        uint16_t next = fat[b];
-        if (i + 1 < n) {
-            if (next == QFST_END_OF_CHAIN) {
-                fprintf(stderr, "Error: the chain ends after %u of the "
-                        "%u blocks its size needs\n", i + 1, n);
-                return -1;
-            }
-            b = next;
-        } else if (next != QFST_END_OF_CHAIN) {
-            fprintf(stderr, "Error: the chain continues past the %u "
-                    "block(s) its size needs\n", n);
-            return -1;
-        }
-    }
-    return 0;
+/*
+** TODO: qfst_add (spec "Operations: Add a file"; used by write_file).
+** 1. Check everything first, changing nothing: the name is valid
+**    (-EINVAL), not already in use (-EEXIST); there is a never-used
+**    entry, or else a deleted one (-ENOSPC); and there are n free
+**    blocks, lowest-numbered first, starting at block 1 (-ENOSPC).
+** 2. Write in this order, so a crash can only leave lost blocks:
+**    the data into the blocks (only the file's bytes in the last one),
+**    then the chain in fs->fat with 0xFFFF at the end, update
+**    available_blocks, set fs->dirty and qfst_sync(fs);
+**    then the directory entry (permissions as given, owner and group 0,
+**    starting block 0xFFFF for an empty file), then available_direntries.
+** 3. Return the entry's index.
+*/
+int qfst_add(qfst *fs, const char *name, const uint8_t *data,
+             uint32_t size, uint8_t permissions)
+{
+    (void)fs;
+    (void)name;
+    (void)data;
+    (void)size;
+    (void)permissions;
+    return -ENOSYS;
+}
+
+/*
+** TODO: qfst_delete (spec "Operations: Delete a file"; used by
+** delete_file).
+** Find the in-use file (-ENOENT if none) and get its chain (return the
+** error if it's damaged, changing nothing). Write 0xE5 over the FIRST
+** BYTE ONLY of its entry and write the entry FIRST; then set each block's
+** FAT entry to 0x0000, add n to available_blocks and 1 to
+** available_direntries, and set fs->dirty. Data blocks are not touched.
+*/
+int qfst_delete(qfst *fs, const char *name)
+{
+    (void)fs;
+    (void)name;
+    return -ENOSYS;
+}
+
+/*
+** TODO: qfst_undelete (spec "Undelete"; used by undelete_file).
+** 1. -EINVAL if the name isn't valid; -EEXIST if it's in use.
+** 2. In table order, look at deleted entries (first byte 0xE5) whose
+**    name is the same length as `name` and matches it after the first
+**    character.
+** 3. One can be undeleted if its file is empty, or if blocks s .. s+n-1
+**    (s = starting block, n = ceil(size / B)) are all >= 1, below
+**    total_blocks, and free in the FAT.
+** 4. For the first that can: link s -> s+1 -> ... -> 0xFFFF in the FAT,
+**    update available_blocks, set fs->dirty and qfst_sync(fs); then
+**    restore the first character and write the entry; then update
+**    available_direntries. Return the entry's index.
+** 5. Otherwise return -EBUSY if some entry matched, else -ENOENT.
+*/
+int qfst_undelete(qfst *fs, const char *name)
+{
+    (void)fs;
+    (void)name;
+    return -ENOSYS;
 }
 
 #endif /* QFST_H */
