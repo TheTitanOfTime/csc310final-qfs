@@ -1,48 +1,43 @@
 /*
 ** list_information.c -- Print a QFS-T image's superblock and directory
 **
-** CSC310 Operating Systems -- QFS-T starter code
+** Group members: Zachary Nedell          Date: 12/10/26
 **
 ** Usage:   ./list_information <image>
 **
-** The format is the version 1 format with two more superblock lines
-** (Version, FAT blocks) and, when there are any deleted entries, a
-** second table listing them. A deleted entry's lost first character is
-** shown as '?':
-**
-**     Label:                  SAMPLE
-**     Version:                2
-**     Block size:             512 bytes
-**     Total blocks:           2024
-**     FAT blocks:             8
-**     Free blocks:            2020
-**     Directory entries:      255
-**     Free directory entries: 253
-**
-**     Name                         Size  Start
-**     notes.txt                     510      4
-**     a.txt                         600      1
-**
-**     Deleted                      Size  Start
-**     ?est.png                     1256      1
-**
-** Values are printed as stored in the superblock, and entries in table
-** order. An empty file's Start is "-".
+** Prints the superblock values as stored, then a table of the in-use
+** files, then (only if there are any) a table of deleted entries. Both
+** tables are in directory-table order. A deleted entry's first byte is
+** 0xE5 on disk and is printed as '?'. An empty file's Start shows "-".
 */
 
 #include <stdio.h>
 #include <string.h>
 #include "qfst.h"
 
-/* Print one table row. Start is a string so that it can be "-". */
-static void print_row(const qfst_direntry *e)
+#ifndef QFST_END_OF_CHAIN
+#define QFST_END_OF_CHAIN 0xFFFF
+#endif
+
+#ifndef QFST_DELETED
+#define QFST_DELETED 0xE5
+#endif
+
+/* Print one table row; `deleted` replaces the first character by '?'. */
+static void print_row(const qfst_direntry *e, int deleted)
 {
-    char name[24], start[8];
-    qfst_entry_name(e, name);
-    if (e->starting_block == QFST_NO_BLOCK)
+    char name[sizeof(e->filename) + 1];     /* room for our own NUL */
+    memcpy(name, e->filename, sizeof(e->filename));
+    name[sizeof(e->filename)] = '\0';
+    if (deleted)
+        name[0] = '?';
+
+    char start[8];
+    if (e->starting_block == QFST_END_OF_CHAIN)
         strcpy(start, "-");
     else
         snprintf(start, sizeof(start), "%u", e->starting_block);
+
     printf("%-22s %10u %6s\n", name, e->file_size, start);
 }
 
@@ -53,40 +48,60 @@ int main(int argc, char *argv[])
         return 1;
     }
 
-    qfst fs;
-    int rc = qfst_open(&fs, argv[1], 0);       /* read-only */
-    if (rc < 0) {
-        fprintf(stderr, "Error: %s: %s\n", argv[1], qfst_strerror(rc));
+    FILE *fp = fopen(argv[1], "rb");        /* read-only */
+    if (fp == NULL) {
+        perror(argv[1]);
         return 1;
     }
 
-    char label[sizeof(fs.sb.label) + 1];
-    memcpy(label, fs.sb.label, sizeof(fs.sb.label));
-    label[sizeof(fs.sb.label)] = '\0';
+    qfst_superblock sb;
+    if (qfst_read_superblock(fp, &sb) != 0) {
+        fclose(fp);
+        return 1;
+    }
+
+    char label[sizeof(sb.label) + 1];
+    memcpy(label, sb.label, sizeof(sb.label));
+    label[sizeof(sb.label)] = '\0';
+
+    printf("%-24s%s\n",       "Label:", label);
+    printf("%-24s%u\n",       "Version:", sb.version);
+    printf("%-24s%u bytes\n", "Block size:", sb.bytes_per_block);
+    printf("%-24s%u\n",       "Total blocks:", sb.total_blocks);
+    printf("%-24s%u\n",       "FAT blocks:", sb.fat_blocks);
+    printf("%-24s%u\n",       "Free blocks:", sb.available_blocks);
+    printf("%-24s%u\n",       "Directory entries:", sb.total_direntries);
+    printf("%-24s%u\n",       "Free directory entries:",
+           sb.available_direntries);
 
     /*
-    ** TODO: print the listing in exactly the format at the top of this
-    ** file (and in the handout).
-    **   1. Eight superblock lines, each label padded to 24 columns:
-    **      printf("%-24s%s\n", "Label:", label), and so on; Block size
-    **      ends in " bytes". Print the values stored in fs.sb.
-    **   2. A blank line, the heading "Name  Size  Start" printed with
-    **      "%-22s %10s %6s\n", then print_row() for every IN-USE entry
-    **      (qfst_read_entry, qfst_entry_in_use), in table order.
-    **   3. Only if some entry's first byte is QFST_ENTRY_DELETED: a blank
-    **      line, the heading "Deleted  Size  Start", and print_row() for
-    **      each deleted entry, in table order.
-    **   Set rc to a negative errno if a read fails.
+    ** Read the whole directory once, so that it can be scanned twice:
+    ** in-use entries first, then deleted ones.
     */
-    (void)label;
-    (void)print_row;
-    fprintf(stderr, "list_information: the listing is not implemented "
-            "yet\n");
-    qfst_close(&fs);
-    return 1;
+    qfst_direntry dir[QFST_NUM_ENTRIES];
+    int ndeleted = 0;
+    for (int i = 0; i < QFST_NUM_ENTRIES; i++) {
+        if (qfst_read_entry(fp, i, &dir[i]) != 0) {
+            fclose(fp);
+            return 1;
+        }
+        if ((unsigned char)dir[i].filename[0] == (unsigned char)QFST_DELETED)
+            ndeleted++;
+    }
+    fclose(fp);
 
-    if (rc < 0)
-        fprintf(stderr, "Error: %s: %s\n", argv[1], qfst_strerror(rc));
-    qfst_close(&fs);
-    return (rc < 0) ? 1 : 0;
+    printf("\n%-22s %10s %6s\n", "Name", "Size", "Start");
+    for (int i = 0; i < QFST_NUM_ENTRIES; i++) {
+        unsigned char c = (unsigned char)dir[i].filename[0];
+        if (c != '\0' && c != QFST_DELETED)
+            print_row(&dir[i], 0);
+    }
+
+    if (ndeleted > 0) {
+        printf("\n%-22s %10s %6s\n", "Deleted", "Size", "Start");
+        for (int i = 0; i < QFST_NUM_ENTRIES; i++)
+            if ((unsigned char)dir[i].filename[0] == (unsigned char)QFST_DELETED)
+                print_row(&dir[i], 1);
+    }
+    return 0;
 }
